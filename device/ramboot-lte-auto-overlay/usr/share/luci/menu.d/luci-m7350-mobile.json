@@ -1,0 +1,8 @@
+{
+	"admin/network/mobile": {
+		"title": "Mobile Network",
+		"order": 17,
+		"action": { "type": "view", "path": "network/mobile" },
+		"depends": { "acl": [ "luci-m7350-mobile" ] }
+	}
+}

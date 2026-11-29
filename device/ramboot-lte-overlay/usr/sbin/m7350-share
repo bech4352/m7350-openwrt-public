@@ -1,0 +1,120 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# IPv4 sharing for the M7350 RAM image. The LTE modem service mounts stock.
+# shellcheck disable=SC3043  # BusyBox ash supports local
+set -eu
+stock=/tmp/m7350-modem-test/stock
+wan=rmnet_data0
+forward=M7350_FWD
+nat=M7350_NAT
+
+xt() {
+	XTABLES_LIBDIR="$stock/usr/lib/xtables" LD_PRELOAD='' "$stock/lib/ld-linux.so.3" \
+		--library-path "$stock/lib:$stock/usr/lib" "$stock/usr/sbin/xtables-multi" "$@"
+}
+
+guard() {
+	xt iptables -C "$@" 2>/dev/null || xt iptables -I "$@"
+}
+
+protect_wan() {
+	guard FORWARD -i "$wan" -j DROP
+	guard FORWARD -o "$wan" -j DROP
+	guard INPUT -i "$wan" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
+}
+
+# Read the configured primary IPv4 network even when the radio is off.
+subnet() {
+	local address mask calculated
+	address=$(uci -q get "network.$1.ipaddr") || return 1
+	address=${address%% *}
+	case "$address" in
+		*/*) ;;
+		*) mask=$(uci -q get "network.$1.netmask") || return 1
+		   address="$address/$mask" ;;
+	esac
+	calculated=$(/bin/ipcalc.sh "$address") || return 1
+	echo "$calculated" | awk -F= '
+		$1 == "NETWORK" { net = $2 }
+		$1 == "PREFIX"  { bits = $2 }
+		END { if (!net || bits < 1 || bits > 32) exit 1; print net "/" bits }'
+}
+
+configure() {
+	local old_nat='' old_forward=''
+	if xt iptables -t nat -C POSTROUTING -o "$wan" -j "$nat" 2>/dev/null; then
+		old_nat="-D POSTROUTING -o $wan -j $nat"
+	fi
+	if xt iptables -C FORWARD -j "$forward" 2>/dev/null; then
+		old_forward="-D FORWARD -j $forward"
+	fi
+	# Commit NAT before permitting forwarding. Each COMMIT replaces our
+	# chain and moves its single jump to the front in one table transaction.
+	xt iptables-restore --noflush <<EOF
+*nat
+:$nat - [0:0]
+-F $nat
+-A $nat -s $usb -j MASQUERADE
+-A $nat -s $wifi -j MASQUERADE
+$old_nat
+-I POSTROUTING 1 -o $wan -j $nat
+COMMIT
+*filter
+:$forward - [0:0]
+-F $forward
+-A $forward -i rndis0 -s $usb -o $wan -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
+-A $forward -i $wan -o rndis0 -d $usb -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A $forward -i wlan0 -s $wifi -o $wan -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
+-A $forward -i $wan -o wlan0 -d $wifi -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+$old_forward
+-I FORWARD 1 -j $forward
+COMMIT
+EOF
+}
+
+remove_chain() {
+	local table="$1" chain="$2"
+	shift 2
+	if xt iptables -t "$table" -C "$@" -j "$chain" 2>/dev/null; then
+		xt iptables -t "$table" -D "$@" -j "$chain" || return 1
+	fi
+	if xt iptables -t "$table" -nL "$chain" >/dev/null 2>&1; then
+		xt iptables -t "$table" -F "$chain" && xt iptables -t "$table" -X "$chain"
+	fi
+}
+
+disable() {
+	# Detach the permits first. The original WAN drops stay in place.
+	remove_chain filter "$forward" FORWARD || return 1
+	remove_chain nat "$nat" POSTROUTING -o "$wan"
+}
+
+exec 9>/var/run/m7350-share.lock
+flock -x 9
+[ -x "$stock/lib/ld-linux.so.3" ] || { echo "Waiting for the stock modem filesystem; retry after LTE starts." >&2; exit 1; }
+case ${1:-status} in
+	guard) protect_wan ;;  # Called by netifd before the WAN gets an address.
+	on)
+		protect_wan
+		usb=$(subnet lan) || { echo "Cannot read the IPv4 subnet of network.lan" >&2; exit 1; }
+		wifi=$(subnet wlan) || { echo "Cannot read the IPv4 subnet of network.wlan" >&2; exit 1; }
+		if ! configure || ! echo 1 > /proc/sys/net/ipv4/ip_forward; then
+			disable
+			exit 1
+		fi
+		echo "LTE sharing on: rndis0 ($usb) and wlan0 ($wifi) via $wan"
+		;;
+	off) protect_wan; disable; echo "LTE sharing off" ;;
+	status)
+		xt iptables -S FORWARD >/dev/null
+		if xt iptables -C FORWARD -j "$forward" 2>/dev/null; then
+			xt iptables -t nat -C POSTROUTING -o "$wan" -j "$nat"
+			echo "LTE sharing on (ip_forward=$(cat /proc/sys/net/ipv4/ip_forward))"
+			xt iptables -nvxL "$forward"
+			xt iptables -t nat -nvxL "$nat"
+		else
+			echo "LTE sharing off"
+		fi
+		;;
+	*) echo "Usage: m7350-share {on|off|status}" >&2; exit 2 ;;
+esac

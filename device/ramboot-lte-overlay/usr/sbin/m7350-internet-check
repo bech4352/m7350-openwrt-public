@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run on the hotspot and check the kernel route to the actual HTTP peer.
+set -eu
+deadline=120
+while [ "$(ifstatus lte | jsonfilter -e '@.up')" != true ]; do
+	if ifstatus lte | grep -q 'DATA_CALL_FAILED'; then break; fi
+	deadline=$((deadline - 2))
+	[ "$deadline" -gt 0 ] || break
+	sleep 2
+done
+status=$(ifstatus lte)
+echo "$status"
+if [ "$(echo "$status" | jsonfilter -e '@.up')" != true ] ||
+   [ "$(echo "$status" | jsonfilter -e '@.l3_device')" != rmnet_data0 ]; then
+	logread | grep -E 'netifd.*lte|m7350-data|m7350-lte' | tail -40
+	exit 1
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+url=http://www.msftconnecttest.com/connecttest.txt
+if ! /bin/uclient-fetch -4 -Y off -T 15 -O "$tmp/body" "$url" 2>"$tmp/log"; then
+	cat "$tmp/log" >&2
+	exit 1
+fi
+cat "$tmp/log"
+# A captive portal or redirect is not the expected connectivity response.
+[ "$(cat "$tmp/body")" = "Microsoft Connect Test" ] || exit 1
+[ "$(grep -c '^Connecting to ' "$tmp/log")" = 1 ] || exit 1
+target=$(sed -n 's/^Connecting to \([0-9.]*\):80$/\1/p' "$tmp/log")
+[ -n "$target" ] || exit 1
+route=$(ip -4 route get "$target")
+echo "$route"
+case " $route " in *' dev rmnet_data0 '*) ;; *) exit 1 ;; esac
+echo "PASS: OpenWrt resolved DNS and fetched Microsoft Connect Test over rmnet_data0"

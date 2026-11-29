@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+[ "$(uci -q get network.lte.proto)" = m7350 ] || exit 0
+uci batch <<'UCI'
+set network.lte.auto='1'
+set network.lte.sharing='1'
+commit network
+UCI

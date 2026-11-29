@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Select a fully staged UBIFS root. The normal compact initramfs is the fallback.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LD_PRELOAD=/lib/libgetrandom-compat.so
+exec </dev/null >/dev/kmsg 2>&1
+
+if [ "${1:-}" = prepare ]; then
+	set -eu
+	cache=/mnt/m7350-cache
+	newroot=/mnt/m7350-root
+	mkdir -p "$cache" "$newroot"
+	mount -t proc proc /proc
+	trap 'umount /proc' EXIT
+	mount -t sysfs sysfs /sys
+	trap 'umount /sys; umount /proc' EXIT
+	[ "$(cat /sys/devices/soc0/soc_id)" = 297 ]
+	[ "$(cat /sys/class/mtd/mtd14/name)" = system ]
+	[ "$(cat /sys/class/ubi/ubi0/mtd_num)" = 14 ]
+	[ "$(cat /sys/class/ubi/ubi0_2/name)" = cachefs ]
+	mount -t ubifs -o ro ubi0:cachefs "$cache"
+	trap 'umount "$cache"; umount /sys; umount /proc' EXIT
+	root=$cache/m7350-openwrt
+	[ -d "$root" ] && [ ! -L "$root" ] || exit 1
+	[ "$(cat "$root/etc/m7350-root-version")" = m7350-eu-v53-ubifs-1 ]
+	[ -x "$root/sbin/init" ] && [ -x "$root/bin/busybox" ] || exit 1
+	[ -f "$root/lib/libgetrandom-compat.so" ]
+	[ -x "$root/usr/lib/m7350/vendor/usr/bin/irsc_util" ]
+	mount -t ubifs -o remount,rw ubi0:cachefs "$cache"
+	mount -o bind "$root" "$newroot"
+	exit 0
+fi
+
+if /bin/sh /init prepare; then
+	unset INITRAMFS
+	echo 'M7350: starting OpenWrt on writable UBIFS'
+	exec /sbin/switch_root /mnt/m7350-root /sbin/init
+fi
+echo 'M7350: persistent root unavailable; starting the compact RAM system'
+export INITRAMFS=1
+exec /sbin/init

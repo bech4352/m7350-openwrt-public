@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Only report the LTE bring-up state. Keep modem/SIM identifiers out of logs.
+for dev in /sys/bus/msm_subsys/devices/*; do
+	[ -r "$dev/name" ] || continue
+	[ "$(cat "$dev/name")" = modem ] || continue
+	printf 'modem subsystem: '
+	cat "$dev/state"
+done
+for name in /sys/class/net/rmnet* /dev/smdcntl*; do
+	[ -e "$name" ] && echo "$name"
+done
+for file in modem.mdt mba.mdt; do
+	if [ -r "/lib/firmware/$file" ]; then
+		echo "$file available"
+	else
+		echo "$file missing from /lib/firmware"
+	fi
+done
+exec "$(dirname "$0")/m7350-wds-status"

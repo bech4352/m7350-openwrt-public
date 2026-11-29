@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.so binary
+device/ramboot-lte-overlay/usr/sbin/m7350-data binary
+device/ramboot-overlay/usr/sbin/m7350-wds-status binary
+device/ramboot-display-overlay/usr/sbin/m7350-display binary

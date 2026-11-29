@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# A short release belongs to the screen. Preserve OpenWrt poweroff on a hold.
+[ "$ACTION" = released ] || exit 0
+case "$SEEN" in ''|*[!0-9]*) exit 0 ;; esac
+[ "$SEEN" -ge 2 ] || exit 0
+exec /sbin/poweroff

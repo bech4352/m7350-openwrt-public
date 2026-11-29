@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# shellcheck disable=SC1091,SC3043  # OpenWrt libraries and BusyBox ash local
+# Called by the single WDS owner. The transport/mux is reusable until RAM reboot.
+stock=/tmp/m7350-modem-test/stock
+phys=rmnet0
+vnd=rmnet_data0
+
+rmnet() {
+	LD_PRELOAD='' chroot "$stock" /usr/bin/rmnetcli "$@"
+}
+
+maps_to() {
+	local output
+	output=$(rmnet getlepc 1 "$1") || return 1
+	echo "$output" | grep -qx 'rmnet_mode is 1' &&
+		echo "$output" | grep -qx "egress_dev_name is $2"
+}
+
+rollback() {
+	[ "$reverse" = 0 ] || rmnet unsetlepc 1 "$vnd"
+	[ "$forward" = 0 ] || rmnet unsetlepc 1 "$phys"
+	[ "$created" = 0 ] || rmnet freevnd 0
+	[ "$associated" = 0 ] || rmnet unassocnetdev "$phys"
+}
+
+prepare() (
+	set -e
+	# The base RAM image enables IPv4 forwarding and has fw4 disabled.
+	# Scope these filters to the LTE VND before it can receive an address.
+	/usr/sbin/m7350-share guard
+	[ ! -e "/proc/sys/net/ipv6/conf/$phys/disable_ipv6" ] || echo 1 > "/proc/sys/net/ipv6/conf/$phys/disable_ipv6"
+	ip link set dev "$phys" up
+	associated=0 created=0 forward=0 reverse=0
+	trap rollback EXIT
+	if [ -e "/sys/class/net/$vnd" ]; then
+		rmnet getvndname 0 | grep -qx "VND name: $vnd"
+		if ! maps_to "$phys" "$vnd" || ! maps_to "$vnd" "$phys"; then
+			echo "Unexpected existing RMNET mux in slot 0" >&2
+			exit 1
+		fi
+		rmnet getlidf "$phys" | grep -qx 'ingress_flags is 10'
+		rmnet getledf "$phys" | grep -qx 'egress_flags is 10'
+	else
+		rmnet assocnetdev "$phys"
+		associated=1
+		rmnet setlidf 10 0 "$phys"
+		rmnet setledf 10 0 0 "$phys"
+		rmnet newvnd 0
+		created=1
+		rmnet getvndname 0 | grep -qx "VND name: $vnd"
+		rmnet setlepc 1 1 "$phys" "$vnd"
+		forward=1
+		rmnet setlepc 1 1 "$vnd" "$phys"
+		reverse=1
+	fi
+	[ ! -e "/proc/sys/net/ipv6/conf/$vnd/disable_ipv6" ] || echo 1 > "/proc/sys/net/ipv6/conf/$vnd/disable_ipv6"
+	trap - EXIT
+)
+
+case "$1" in
+	prepare) prepare ;;
+	up)
+		if [ "${LTE_SHARING:-0}" = 1 ]; then
+			/usr/sbin/m7350-share on || exit 1
+		fi
+		. /lib/functions.sh
+		. /lib/netifd/netifd-proto.sh
+		proto_init_update "$vnd" 1
+		proto_add_ipv4_address "$3" "$4"
+		if [ "${LTE_DEFAULTROUTE:-1}" != 0 ]; then
+			# Some networks assign a /32 and an off-link gateway.
+			[ -z "$5" ] || [ "$5" = "$3" ] || proto_add_ipv4_route "$5" 32
+			proto_add_ipv4_route 0.0.0.0 0 "$5"
+		fi
+		if [ "${LTE_PEERDNS:-1}" != 0 ]; then
+			[ -z "$6" ] || proto_add_dns_server "$6"
+			[ -z "$7" ] || proto_add_dns_server "$7"
+		fi
+		proto_send_update "$2"
+		;;
+	*) exit 2 ;;
+esac

@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# shellcheck disable=SC2034,SC3043  # rc.common reads START; busybox ash has local
+# Put the USB port in RNDIS networking mode through the vendor kernel's
+# Android gadget driver, the same way TP-Link's "tplink_rndis" composition
+# does (sbin/usb/compositions/tplink_rndis in the stock firmware). The
+# network device is rndis0; /etc/config/network puts LAN on it.
+
+START=15
+
+start() {
+	# debug builds report this point as stage 2 (RNDIS + log disk)
+	[ -x /usr/sbin/m7350-usb-debug ] && exec /usr/sbin/m7350-usb-debug 2
+	local g=/sys/class/android_usb/android0
+	[ -d "$g" ] || return 0
+	echo 0 > "$g/enable"
+	echo 2357 > "$g/idVendor"
+	echo 0005 > "$g/idProduct"
+	echo "OpenWrt" > "$g/iManufacturer"
+	echo "M7350" > "$g/iProduct"
+	echo rndis > "$g/functions"
+	[ -e "$g/f_rndis/wceis" ] && echo 1 > "$g/f_rndis/wceis"
+	echo 1 > "$g/enable"
+}

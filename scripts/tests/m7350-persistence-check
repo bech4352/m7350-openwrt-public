@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# On the v5.3, run after each of two boots of the same persistent root.
+set -eu
+fail() { echo "$*" >&2; exit 1; }
+case "$#:${1:-}" in
+	0:|1:--install) ;;
+	*) fail 'Usage: m7350-persistence-check [--install]';;
+esac
+
+# Linux 3.18 may expose a generic rootfs label through procd and df.
+# Match the mount visible at /, including its UBIFS subdirectory and both
+# sets of mount flags. Older kernels without an fd mount ID must have one
+# unambiguous entry at / in this process's mount namespace.
+exec 3</
+mount_id=
+if [ -r /proc/self/fdinfo/3 ]; then
+	mount_id=$(awk '$1=="mnt_id:" {print $2; exit}' /proc/self/fdinfo/3)
+fi
+exec 3<&-
+awk -v id="$mount_id" '
+	$5 == "/" && (id == "" || $1 == id) {
+		roots++
+		if ($4 == "/m7350-openwrt" && $6 ~ /(^|,)rw(,|$)/ &&
+		    $(NF-3) == "-" && $(NF-2) == "ubifs" && $(NF-1) == "ubi0:cachefs" &&
+		    $NF ~ /(^|,)rw(,|$)/) writable = 1
+	}
+	END {exit !(roots == 1 && writable)}
+' /proc/self/mountinfo || fail 'Expected /m7350-openwrt on writable ubi0:cachefs at /.'
+echo 'Writable UBIFS root confirmed on ubi0:cachefs (/m7350-openwrt).'
+df -h /
+
+if [ "${1:-}" = --install ]; then
+	update=$(mktemp /usr/sbin/.m7350-check.XXXXXX)
+	trap 'rm -f "$update"' EXIT
+	cat "$0" > "$update"
+	chmod 755 "$update"
+	sync
+	mv "$update" /usr/sbin/m7350-persistence-check
+	sync
+	trap - EXIT
+	echo 'Installed the updated persistence check on UBIFS.'
+fi
+marker=/etc/m7350-persistence-test
+boot=$(cat /proc/sys/kernel/random/boot_id)
+[ -n "$boot" ] || fail 'Kernel boot ID unavailable'
+key=/etc/dropbear/dropbear_ed25519_host_key
+[ -s "$key" ] || fail 'Waiting for the SSH host key. Run this check again after SSH starts.'
+digest=$(sha256sum "$key")
+digest=${digest%% *}
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+	[ -f "$marker" ] && [ ! -L "$marker" ] || fail 'Unexpected persistence marker'
+	IFS=' ' read -r first saved_digest < "$marker"
+	[ "$digest" = "$saved_digest" ] || fail 'The saved SSH host key fingerprint differs'
+	if [ "$boot" = "$first" ]; then
+		echo 'Still on the first boot. Start the trial image again to verify persistence.'
+	else
+		echo 'PASS: OpenWrt kept the saved marker and SSH host key across boots on UBIFS'
+	fi
+else
+	temp=$(mktemp /etc/.m7350-persistence.XXXXXX)
+	trap 'rm -f "$temp"' EXIT
+	printf '%s %s\n' "$boot" "$digest" > "$temp"
+	mv "$temp" "$marker"
+	sync
+	echo 'Saved the first boot marker and SSH host key fingerprint on UBIFS.'
+fi

@@ -1,0 +1,276 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# EU v5.3 storage maintenance. The installed bootloader selects id 2 named cachefs.
+set -eu
+# shellcheck disable=SC3040  # The shipped BusyBox ash supports pipefail.
+set -o pipefail
+export LC_ALL=C
+fail() { echo "$*" >&2; exit 1; }
+ubi=/sys/class/ubi
+leb=126976
+vendor=/usr/lib/m7350-storage
+gtar=/usr/libexec/tar-gnu
+plan=/tmp/m7350-restore-plan
+original='0:rootfs:438 1:usrfs:90 2:cachefs:620'
+expanded='2:cachefs:1148'
+restoring='0:rootfs:438 1:usrfs:90 2:m7350-restore:620'
+
+[ -e /etc/m7350-storage-ram ] && [ ! -e /etc/m7350-root-version ] &&
+	[ "$(cat /sys/devices/soc0/soc_id)" = 297 ] &&
+	[ "$(cat /sys/class/mtd/mtd14/name)" = system ] &&
+	[ "$(cat /sys/class/mtd/mtd14/size)" = 156237824 ] &&
+	[ "$(cat /sys/class/mtd/mtd14/erasesize)" = 131072 ] &&
+	[ "$(cat /sys/class/mtd/mtd14/writesize)" = 2048 ] &&
+	[ "$(cat "$ubi/ubi0/mtd_num")" = 14 ] &&
+	[ "$(cat "$ubi/ubi0/eraseblock_size")" = "$leb" ] ||
+	fail 'Boot the v5.3 storage maintenance image on the expected system partition.'
+exec 9>/tmp/m7350-storage.lock
+flock -n 9 || fail 'Another storage operation is running.'
+grep -q ' - ubifs ' /proc/self/mountinfo && fail 'A UBIFS filesystem is mounted. Restart the maintenance image.'
+serial=$(sed -n 's/.*androidboot.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ -z "$serial" ] && [ -r /sys/devices/soc0/serial_number ]; then serial=$(cat /sys/devices/soc0/serial_number); fi
+[ -n "$serial" ] || fail 'Could not identify this unit from its boot or SoC serial.'
+unit=$(printf '%s' "$serial" | sha256sum)
+unit=${unit%% *}
+
+# Recognize only the factory, transfer, and rollback allocations of this board.
+layout=
+total=$(cat "$ubi/ubi0/avail_eraseblocks")
+for vol in "$ubi"/ubi0_*; do
+	[ -d "$vol" ] || continue
+	id=${vol##*_}
+	entry="$id:$(cat "$vol/name"):$(cat "$vol/reserved_ebs")"
+	case "$entry" in
+		0:rootfs:438|1:usrfs:90|2:cachefs:620|2:cachefs:1148|0:m7350-transfer:528|2:m7350-pending:620|2:m7350-pending:1148|2:m7350-restore:620) ;;
+		*) fail "Unrecognized system volume $entry.";;
+	esac
+	[ "$(cat "$vol/type")" = dynamic ] && [ "$(cat "$vol/alignment")" = 1 ] || fail "Unexpected volume type or alignment on $id."
+	layout="${layout:+$layout }$entry"
+	total=$((total + ${entry##*:}))
+done
+[ "$total" = 1148 ] || fail "Unexpected available and allocated system block count: $total."
+case "$layout" in "$original") state=original;; "$expanded") state=expanded;; *) state=partial;; esac
+
+stock() {
+	program=$1; shift
+	LD_PRELOAD='' "$vendor/lib/ld-linux.so.3" --library-path "$vendor/lib:$vendor/usr/lib" "$vendor/usr/sbin/$program" "$@"
+}
+field_hash() { sha256sum "$1" | cut -d ' ' -f 1; }
+digests() {
+	for i in 0 1 2; do
+		[ "$(cat "$ubi/ubi0_${i}/upd_marker")" = 0 ] && [ "$(cat "$ubi/ubi0_${i}/corrupted")" = 0 ] ||
+			fail "Incomplete UBI volume $i."
+		field_hash "/dev/ubi0_$i" || return 1
+	done
+}
+check_hash() {
+	case $1 in ''|*[!0-9a-f]*) fail 'Invalid SHA-256.';; esac
+	[ "${#1}" = 64 ] || fail 'Invalid SHA-256 length.'
+}
+check_unit() { [ "$1" = "$unit" ] || fail 'Backup belongs to another unit.'; }
+check_id() { case $1 in 0|1|2) ;; *) fail 'Expected volume id 0, 1 or 2.';; esac; }
+size() { case $1 in 0) echo $((438 * leb));; 1) echo $((90 * leb));; 2) echo $((620 * leb));; esac; }
+make_volume() {
+	stock ubimkvol /dev/ubi0 -n "$1" -N "$2" -S "$3"
+	for _ in 1 2 3 4 5; do [ ! -c "/dev/ubi0_$1" ] || return 0; sleep 1; done
+	fail "No character device after creating UBI volume $1."
+}
+tree() {
+	dir=$1; shift
+	# The stock kernel has CONFIG_FS_POSIX_ACL disabled. File modes and
+	# supported extended attributes are carried in the archive.
+	"$gtar" --format=pax --sort=name --numeric-owner --one-file-system --xattrs '--xattrs-include=*' \
+		--pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' "$@" -cf - -C "$dir" .
+}
+tree_hash() { tree "$1" | sha256sum | cut -d ' ' -f 1; }
+root_ok() {
+	r=$1/m7350-openwrt
+	[ -d "$r" ] && [ ! -L "$r" ] && [ "$(cat "$r/etc/m7350-root-version")" = m7350-eu-v53-ubifs-1 ] &&
+		[ -x "$r/sbin/init" ] && [ -s "$r/etc/dropbear/dropbear_ed25519_host_key" ] &&
+		[ -x "$r/usr/lib/m7350/vendor/usr/bin/rmnetcli" ] || fail 'Incomplete persistent OpenWrt root.'
+}
+
+reclaim() {
+	[ "$state" != expanded ] || { echo 'OpenWrt already has all 1148 blocks.'; return; }
+	[ "$state" = original ] || fail 'Interrupted or unexpected layout. Use Restore with the original PC backup.'
+	expected=$(printf '%s\n' "$@")
+	echo 'Checking all three PC backup hashes against unmounted volumes.'
+	actual=$(digests)
+	[ "$actual" = "$expected" ] || fail 'The backup differs from the device. Take a fresh backup before reclaiming.'
+	base=$(mktemp -d)
+	old=$base/old
+	new=$base/new
+	mkdir "$old" "$new" "$base/empty"
+	trap 'umount "$old" 2>/dev/null || :; umount "$new" 2>/dev/null || :; rm -f "$base/seed"; rmdir "$old" "$new" "$base/empty" "$base" 2>/dev/null || :' EXIT
+	trap 'exit 1' HUP INT TERM
+	mount -t ubifs -o ro,noatime ubi0:cachefs "$old"
+	root_ok "$old"
+	# An offline socket would be omitted by tar. Keep the original in that case.
+	sockets=$(find "$old" -type s -print)
+	[ -z "$sockets" ] || fail 'The offline cache contains a socket that cannot be archived.'
+	before=$(tree_hash "$old")
+	stock mkfs.ubifs -m 2048 -e "$leb" -c 1148 -r "$base/empty" -o "$base/seed"
+	echo 'Replacing factory rootfs and usrfs with a temporary transfer volume.'
+	stock ubirmvol /dev/ubi0 -n 0
+	stock ubirmvol /dev/ubi0 -n 1
+	make_volume 0 m7350-transfer 528
+	stock ubiupdatevol /dev/ubi0_0 "$base/seed"
+	mount -t ubifs -o rw,sync ubi0:m7350-transfer "$new"
+	echo 'Copying the offline cache and OpenWrt tree.'
+	# The offline clock can start at 1970. The tree digest verifies the saved mtimes.
+	tree "$old" --sparse | "$gtar" --warning=no-timestamp --numeric-owner --same-owner \
+		--xattrs '--xattrs-include=*' --delay-directory-restore -xpf - -C "$new"
+	sync
+	umount "$new"
+	mount -t ubifs -o ro,noatime ubi0:m7350-transfer "$new"
+	root_ok "$new"
+	after=$(tree_hash "$new")
+	[ "$before" = "$after" ] || fail 'The transfer tree differs. The original OpenWrt root is still available.'
+	umount "$new"
+	umount "$old"
+	# Withhold the boot name until the enlarged filesystem is complete.
+	source_hash=$(field_hash /dev/ubi0_0)
+	stock ubirename /dev/ubi0 cachefs m7350-pending
+	echo 'Copying the verified filesystem into boot volume id 2.'
+	stock ubiupdatevol /dev/ubi0_2 -s "$((528 * leb))" - < /dev/ubi0_0
+	prefix=$(dd if=/dev/ubi0_2 bs="$leb" iflag=fullblock count=528 | sha256sum | cut -d ' ' -f 1)
+	[ "$prefix" = "$source_hash" ] || fail 'Volume readback differs. Keep the PC backup for Restore.'
+	stock ubirmvol /dev/ubi0 -n 0
+	stock ubirsvol /dev/ubi0 -n 2 -S 1148
+	mount -t ubifs -o rw,sync ubi0:m7350-pending "$new"
+	sync
+	umount "$new"
+	mount -t ubifs -o ro,noatime ubi0:m7350-pending "$new"
+	root_ok "$new"
+	after=$(tree_hash "$new")
+	[ "$after" = "$before" ] || fail 'The enlarged tree differs. Use Restore.'
+	df -h "$new"
+	umount "$new"
+	geom=$(hexdump -v -s 32 -n 16 -e '1/4 "%u\n"' /dev/ubi0_2)
+	[ "$geom" = "$(printf '%s\n' 2048 126976 1148 1148)" ] || fail "Unexpected enlarged filesystem geometry: $geom"
+	stock ubirename /dev/ubi0 m7350-pending cachefs
+	sync
+	echo "PASS: 1148 blocks on ubi0:cachefs; complete OpenWrt tree verified $before"
+}
+
+expanded_ok() {
+	root_ok "$1"
+	[ "$(hexdump -v -s 32 -n 16 -e '1/4 "%u\n"' /dev/ubi0_2)" = "$(printf '%s\n' 2048 126976 1148 1148)" ] ||
+		fail 'Expected the expanded v5.3 OpenWrt filesystem.'
+}
+
+inspect_tree() {
+	mnt=$(mktemp -d)
+	trap 'umount "$mnt" 2>/dev/null || :; rmdir "$mnt" 2>/dev/null || :' EXIT
+	for id in "$@"; do
+		mount -t ubifs -o ro,noatime "/dev/ubi0_$id" "$mnt"
+		case "$id:$layout" in
+			0:*) [ -e "$mnt/usr/bin/net_manager" ] && [ -d "$mnt/etc" ] || fail 'Missing TP-Link userspace.';;
+			1:*) : ;; # The raw readback verifies the unit's saved settings.
+			2:"$original")
+				for item in "$mnt"/m7350-openwrt "$mnt"/.m7350-openwrt-staging; do
+					[ ! -e "$item" ] && [ ! -L "$item" ] || fail 'OpenWrt staging files remain in the factory cache.'
+				done;;
+			2:*) expanded_ok "$mnt";;
+		esac
+		umount "$mnt"
+	done
+	rmdir "$mnt"
+	trap - EXIT
+}
+
+action=${1:-status}
+[ "$#" = 0 ] || shift
+case "$action" in
+	status) [ "$#" = 0 ] || fail 'Unexpected arguments.'; echo "M7350-STORAGE-1 $unit $state";;
+	stock-test-version) [ "$#" = 0 ] || fail 'Unexpected arguments.'; echo M7350-STOCK-TEST-1;;
+	inspect-stock|inspect-expanded)
+		[ "$#" = 1 ] || fail 'Expected unit.'; check_unit "$1"
+		if [ "$action" = inspect-stock ]; then
+			[ "$state" = original ] || fail 'Stock volume layout required.'
+			inspect_tree 0 1 2
+		else
+			[ "$state" = expanded ] || fail 'Expanded volume layout required.'
+			inspect_tree 2
+		fi
+		echo "PASS: $action";;
+	snapshot-read|snapshot-hash)
+		[ "$#" = 2 ] || fail 'Expected unit and snapshot member.'; check_unit "$1"
+		case "$2" in
+			boot) [ "$(cat /sys/class/mtd/mtd6/name)" = boot ] && [ "$(cat /sys/class/mtd/mtd6/size)" = 8257536 ] ||
+				fail 'Unexpected boot partition.'; part=/dev/mtd6;;
+			expanded) [ "$state" = expanded ] && [ "$(cat "$ubi/ubi0_2/upd_marker")" = 0 ] &&
+				[ "$(cat "$ubi/ubi0_2/corrupted")" = 0 ] || fail 'Expanded snapshot is unavailable.'; part=/dev/ubi0_2;;
+			*) fail 'Unexpected snapshot member.';;
+		esac
+		if [ "$action" = snapshot-read ]; then cat "$part"; else field_hash "$part"; fi;;
+	return-expanded)
+		[ "$#" = 2 ] || fail 'Expected unit and expanded snapshot hash.'; check_unit "$1"; check_hash "$2"
+		[ "$state" != expanded ] || fail 'OpenWrt already has the expanded volume. Check it before writing.'
+		for id in 0 1 2; do
+			vol=$ubi/ubi0_$id
+			[ -d "$vol" ] || continue
+			if [ "$id" = 2 ] && [ "$(cat "$vol/name")" = m7350-pending ] && [ "$(cat "$vol/reserved_ebs")" = 1148 ]; then continue; fi
+			stock ubirmvol /dev/ubi0 -n "$id"
+		done
+		[ -d "$ubi/ubi0_2" ] || make_volume 2 m7350-pending 1148
+		stock ubiupdatevol /dev/ubi0_2 -s "$((1148 * leb))" -
+		[ "$(field_hash /dev/ubi0_2)" = "$2" ] || fail 'Expanded volume readback differs. Retry with the same PC snapshot.'
+		# The root must mount and the loader's files must exist before publishing its name.
+		layout='2:m7350-pending:1148'
+		inspect_tree 2
+		stock ubirename /dev/ubi0 m7350-pending cachefs
+		sync; echo 'PASS: exact expanded OpenWrt volume restored and verified.';;
+	read|hash)
+		[ "$#" = 2 ] || fail 'Expected unit and volume id.'; check_unit "$1"; check_id "$2"
+		[ "$state" = original ] || fail 'Backup requires the original three volumes.'
+		[ "$(cat "$ubi/ubi0_${2}/upd_marker")" = 0 ] && [ "$(cat "$ubi/ubi0_${2}/corrupted")" = 0 ] || fail 'Incomplete source volume.'
+		if [ "$action" = read ]; then cat "/dev/ubi0_$2"; else field_hash "/dev/ubi0_$2"; fi;;
+	reclaim|restore-begin|restore-finish)
+		[ "$#" = 4 ] || fail 'Expected unit and three backup hashes.'; check_unit "$1"; shift
+		for hash do check_hash "$hash"; done
+		case "$action" in
+			reclaim) reclaim "$@";;
+			restore-begin)
+				# Restore can be restarted from every recognized intermediate layout.
+				if [ "$state" = original ] && actual=$(digests) && [ "$actual" = "$(printf '%s\n' "$@")" ]; then
+					echo 'ALREADY-RESTORED'; exit 0
+				fi
+				if [ -f "$plan" ] && [ "$(cat "$plan")" != "$(printf '%s\n' "$@")" ]; then fail 'A different backup is being restored.'; fi
+				printf '%s\n' "$@" > "$plan"
+				for id in 2 0 1; do
+					vol=$ubi/ubi0_$id
+					[ -d "$vol" ] || continue
+					# Preserve each healthy snapshot already in place, including a still-bootable root.
+					entry="$id:$(cat "$vol/name"):$(cat "$vol/reserved_ebs")"
+					case "$entry" in
+						0:rootfs:438|1:usrfs:90|2:cachefs:620|2:m7350-restore:620)
+							if [ "$(cat "$vol/upd_marker")" = 0 ] && [ "$(cat "$vol/corrupted")" = 0 ] &&
+								[ "$(field_hash "/dev/ubi0_$id")" = "$(sed -n "$((id+1))p" "$plan")" ]; then
+								if [ "$entry" = 2:cachefs:620 ]; then stock ubirename /dev/ubi0 cachefs m7350-restore; fi
+								continue
+							fi;;
+					esac
+					stock ubirmvol /dev/ubi0 -n "$id"
+				done
+				for id in 0 1 2; do
+					[ ! -d "$ubi/ubi0_$id" ] || continue
+					case $id in 0) make_volume 0 rootfs 438;; 1) make_volume 1 usrfs 90;; 2) make_volume 2 m7350-restore 620;; esac
+					echo "WRITE $id"
+				done;;
+			restore-finish)
+				[ "$layout" = "$restoring" ] && [ "$(cat "$plan")" = "$(printf '%s\n' "$@")" ] || fail 'Different restore in progress.'
+				actual=$(digests)
+				[ "$actual" = "$(cat "$plan")" ] || fail 'Restored volumes differ from the backup.'
+				stock ubirename /dev/ubi0 m7350-restore cachefs
+				rm -f "$plan"; sync
+				echo 'PASS: restored and verified all three original UBI volumes.';;
+		esac;;
+	restore-write)
+		[ "$#" = 3 ] || fail 'Expected unit, id and hash.'; check_unit "$1"; check_id "$2"; check_hash "$3"
+		[ "$layout" = "$restoring" ] && [ "$(sed -n "$(($2 + 1))p" "$plan")" = "$3" ] || fail 'Start the matching restore first.'
+		stock ubiupdatevol "/dev/ubi0_$2" -s "$(size "$2")" -
+		hash=$(field_hash "/dev/ubi0_$2")
+		[ "$hash" = "$3" ] || fail "Readback failed for restored volume $2.";;
+	*) fail 'Unknown storage action.';;
+esac

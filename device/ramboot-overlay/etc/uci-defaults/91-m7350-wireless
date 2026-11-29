@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# WiFi radio for the RTL8192ES (handler: /lib/netifd/wireless/rtl8192cd.sh).
+# Network: wlan, 192.168.2.1 with DHCP (90-m7350-ramboot).
+# Disabled by default, as on any OpenWrt device: enable it and set a key in
+# LuCI (Network > Wireless) or with uci.
+
+[ -e /lib/modules/3.18.20/rtl8192es.ko ] || exit 0
+[ -s /etc/config/wireless ] && exit 0
+
+cat > /etc/config/wireless <<'EOT'
+config wifi-device 'radio0'
+	option type 'rtl8192cd'
+	option band '2g'
+	option channel '1'
+	option htmode 'HT20'
+	option disabled '1'
+
+config wifi-iface 'default_radio0'
+	option device 'radio0'
+	option network 'wlan'
+	option mode 'ap'
+	option ssid 'OpenWrt'
+	option encryption 'none'
+EOT
+
+exit 0

@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# RAM-boot defaults for the M7350 on the stock kernel: LAN on the USB RNDIS
+# link (rndis0) at 192.168.1.1 with DHCP. Not a bridge: with a netifd bridge
+# on the 3.18 vendor kernel the USB link stopped passing traffic. The WiFi
+# access point gets its own network, wlan, 192.168.2.1 (91-m7350-wireless).
+
+cat > /etc/config/network <<'EOT'
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config interface 'lan'
+	option device 'rndis0'
+	option proto 'static'
+	option ipaddr '192.168.1.1'
+	option netmask '255.255.255.0'
+
+config interface 'wlan'
+	option proto 'static'
+	option ipaddr '192.168.2.1'
+	option netmask '255.255.255.0'
+EOT
+
+uci -q batch <<'EOT'
+set dhcp.wlan=dhcp
+set dhcp.wlan.interface='wlan'
+set dhcp.wlan.start='100'
+set dhcp.wlan.limit='150'
+set dhcp.wlan.leasetime='12h'
+commit dhcp
+set system.@system[0].hostname='M7350'
+commit system
+EOT
+
+exit 0

@@ -1,0 +1,29 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+import { connect } from 'ubus';
+import { signal_reading, wifi_line } from 'm7350.display';
+
+let bus = connect();
+let mobile = bus?.call('m7350', 'status') ?? {};
+let wifi = bus?.call('network.wireless', 'status')?.radio0;
+let radio = mobile.radio ?? {}, p = mobile.power ?? {};
+
+let data = '--';
+if (mobile.up && mobile.ipv4) data = 'CONNECTED';
+else if (radio.card === 0) data = 'NO SIM';
+else if (radio.sim in [2, 3, 4, 5]) data = 'SIM LOCKED';
+else if (radio.registration === 3) data = 'DENIED';
+else if (radio.registration === 2) data = 'SEARCHING';
+else if (mobile.pending) data = 'CONNECTING';
+else if (mobile.up === false) data = 'OFFLINE';
+
+let technology = { '1': '1X', '2': 'EV-DO', '4': 'GSM', '5': 'UMTS', '8': 'LTE', '9': '3G' }[radio.rat] ?? '--';
+let signal = signal_reading(radio);
+let level = 'BATTERY --';
+if (p.present === 0) level = 'NO BATTERY';
+else if (p.percent != null) level = sprintf('BATTERY %s%d%%', p.estimated ? '~' : '', p.percent);
+let power = { Charging: 'CHARGING', Discharging: 'ON BATTERY', Full: 'FULL',
+              'Not charging': 'NOT CHARGING' }[p.state] ?? (p.usb === 1 ? 'USB POWER' : '--');
+let wireless = wifi_line(wifi, '/proc/wlan0/sta_info');
+
+printf('%s\n%s\n%s\n%s\n%s\n%s\n%d\n', data, signal.text, level, power, wireless, technology, signal.bars);

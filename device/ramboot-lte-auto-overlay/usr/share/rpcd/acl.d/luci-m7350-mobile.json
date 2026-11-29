@@ -1,0 +1,7 @@
+{
+	"luci-m7350-mobile": {
+		"description": "View mobile network and battery status, configure the carrier profile and reconnect LTE",
+		"read": { "ubus": { "m7350": [ "status" ] } },
+		"write": { "ubus": { "m7350": [ "getProfile", "setProfile", "setApn", "reconnect" ] } }
+	}
+}

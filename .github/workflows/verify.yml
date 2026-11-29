@@ -1,0 +1,33 @@
+name: Verify install kit
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rebuild and verify the three boot images and persistent root
+        run: python prepare.py
+      - name: Inspect the unpacked filesystems for provisioned credentials
+        run: python scripts/tests/check_release.py
+      - name: Test local stock backup pairing
+        run: python scripts/tests/test_backup_identity.py work/inputs/M7350_EU_V5_181220.zip
+      - name: Test raw backup capture over a simulated USB connection
+        if: runner.os != 'Windows'
+        run: python scripts/tests/test_backup_capture.py work/inputs/M7350_EU_V5_181220.zip

@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Explicit ifup after registration; all UCI changes are in the initramfs.
+uci -q get network.lte >/dev/null && exit 0
+uci batch <<'UCI'
+set network.lte=interface
+set network.lte.proto='m7350'
+set network.lte.auto='0'
+commit network
+UCI

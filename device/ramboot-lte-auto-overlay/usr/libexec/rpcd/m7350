@@ -1,0 +1,82 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+import * as fs from 'fs';
+import { cursor } from 'uci';
+import { connect } from 'ubus';
+import { power } from 'm7350.power';
+import { read_profile, validate_profile, save_profile } from 'm7350.profile';
+
+const methods = {
+	status: {}, getProfile: {}, reconnect: {},
+	setApn: { apn: '' }, setProfile: { apn: '', auth: '', username: '', password: '' }
+};
+const iface = 'network.interface.lte';
+
+function status() {
+	let bus = connect();
+	let net = bus?.call(iface, 'status') ?? {};
+	let addr = net['ipv4-address']?.[0];
+	let out = {
+		up: net.up, pending: net.pending,
+		ipv4: net.up && addr ? sprintf('%s/%d', addr.address, addr.mask) : null,
+		apn: cursor().get('network', 'lte', 'apn') ?? '',
+		power: power('/sys/class/power_supply'),
+		last_error: fs.readfile('/var/run/m7350-last-call-error', 160),
+		net_error: net.errors?.[0]?.code,
+		radio: {}
+	};
+	// Read-only socket queries run in this RPC child, independently of the WAN owner.
+	let proc = fs.popen('/usr/sbin/m7350-wds-status --monitor 2>/dev/null', 'r');
+	if (proc) {
+		let raw = proc.read('all');
+		if (proc.close() == 0 && raw) {
+			try { out.radio = json(raw); } catch (e) {}
+		}
+	}
+	return out;
+}
+
+function control(method, args) {
+	// Keep the original APN-only API for existing callers.
+	if (method == 'setApn' && !length(args.apn)) return { error: 'invalid' };
+	let patch = method == 'setApn' ? { apn: args.apn } : args;
+	if (method != 'reconnect') {
+		let error = validate_profile(patch);
+		if (error) return { error };
+	}
+	let bus = connect();
+	if (!bus) return { error: 'network' };
+	let lock = fs.open('/var/run/m7350-mobile.lock', 'a', 0600);
+	if (!lock || !lock.lock('xn')) return { error: 'busy' };
+	if (method != 'reconnect') {
+		// Separate from LuCI sessions. Never commit another shell's staged network edits.
+		if (length(cursor().changes('network')?.network)) return { error: 'staged' };
+		let dir = fs.mkdtemp('/tmp/m7350-uci-XXXXXX');
+		if (!dir) return { error: 'save' };
+		let error = save_profile(cursor('/etc/config', dir), patch);
+		fs.unlink(dir + '/network');
+		fs.rmdir(dir);
+		if (error) return { error };
+		// Reload also covers a retry after a previous netifd reload failed.
+		bus.call('network', 'reload');
+		if (bus.error()) return { error: 'reload' };
+	} else {
+		bus.call(iface, 'down');
+		if (bus.error()) return { error: 'network' };
+	}
+	bus.call(iface, 'up');
+	if (bus.error()) return { error: 'network' };
+	if (method == 'setProfile') return { ok: true, profile: read_profile(cursor()) };
+	return { ok: true };
+}
+
+if (ARGV[0] == 'list')
+	printf('%J\n', methods);
+else if (ARGV[0] == 'call' && ARGV[1] == 'status')
+	printf('%J\n', status());
+else if (ARGV[0] == 'call' && ARGV[1] == 'getProfile')
+	printf('%J\n', read_profile(cursor()));
+else if (ARGV[0] == 'call' && ARGV[1] in ['setApn', 'setProfile', 'reconnect'])
+	printf('%J\n', control(ARGV[1], json(fs.stdin)));
+else
+	exit(2);
