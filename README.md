@@ -1,10 +1,21 @@
 # OpenWrt for the TP-Link M7350(EU) v5.3
 
-Run OpenWrt 25.12.6 on the **M7350(EU), Ver: 5.3** with **EU firmware Build 181220**. Check both the label under the battery and the firmware version on the TP-Link dashboard. This community port uses the board's original Linux 3.18.20 kernel.
+Run OpenWrt 25.12.6 on the **M7350(EU), Ver: 5.3** with **EU firmware Build 181220**. Check the model and hardware version on the label under the battery, and the firmware build on the TP-Link dashboard.
 
 ![M7350 front display showing OpenWrt colour bars, then an LTE connection with two signal bars, estimated battery level and two Wi-Fi clients](docs/m7350-display.png)
 
 *The boot colour test (left) and the LTE status screen with example readings (right).*
+
+## What's working
+
+- **4G internet over USB.** With an active data SIM, OpenWrt starts a 4G connection (IPv4) automatically using the modem's default settings. In testing, a Windows PC browsed the internet over a USB data cable with the hotspot's Wi-Fi off.
+- **Wi-Fi hotspot.** Share the same 4G connection with phones and laptops over 2.4 GHz Wi-Fi. Wi-Fi starts off. In **Network → Wireless**, choose a network name and set a WPA2 password before turning it on.
+- **Carrier settings.** Open **Network → Mobile Network** to see whether your SIM is ready and 4G is connected. The page refreshes every 10 seconds. Enter your provider's access point name (APN), username and password if needed. Use **Reconnect LTE** to try the connection again.
+- **Front screen.** See signal bars, an estimated battery percentage, charging status and how many devices are on Wi-Fi. The screen sleeps after 45 seconds of inactivity. Tap the power button to wake it.
+- **Saved settings and storage.** Once installed, OpenWrt starts on its own and keeps your settings across restarts. The optional storage expansion gave the tested hotspot **126.7 MiB total**, with **116.9 MiB free**.
+- **Return to TP-Link.** Restoring the test unit from its own backup brought back the factory dashboard and its saved Wi-Fi network. [Back-to-stock guide](docs/back-to-stock-v5.3.md)
+
+To open the OpenWrt dashboard in your browser, go to `http://192.168.1.1` over USB or `http://192.168.2.1` over Wi-Fi. Set your dashboard password under **System → Administration**.
 
 ## Install
 
@@ -15,19 +26,10 @@ Download the release ZIP and extract it. From the folder containing `prepare.py`
 | Windows PowerShell | `py -3 prepare.py` |
 | Linux or macOS | `python3 prepare.py` |
 
-Use Python 3.9 or newer. Open **install/START-HERE.md** for the USB backup, RAM trial, permanent install and optional storage expansion. Keep the two backup folders on your computer for recovery. [Installation guide](docs/install-v5.3.md) · [Return to TP-Link stock](docs/back-to-stock-v5.3.md)
-
-## Using the hotspot
-
-- **LTE and USB tethering.** IPv4 starts automatically with the modem's default profile. In LuCI, open **Network → Mobile Network** to set your carrier's APN, authentication, username and password.
-- **Wi-Fi.** The radio starts off. Set a Wi-Fi password under **Network → Wireless** before enabling the hotspot. Open LuCI at `192.168.1.1` over USB or `192.168.2.1` over Wi-Fi. Set the OpenWrt root password under **System → Administration**.
-- **Display.** The front screen shows LTE signal bars and dBm, battery status and the Wi-Fi client count.
-- **Storage.** The tested unit reported a 126.7 MiB writable root after expansion, with 116.9 MiB available. The persistent root and LTE survived a normal reboot.
-
-The return-to-stock test verified the full boot partition and all three factory volumes against the original backup. The unit then booted on battery with its saved Wi-Fi name and TP-Link dashboard.
+Use Python 3.9 or newer. Open **install/START-HERE.md** for the USB backup, RAM trial, permanent install and optional storage expansion. Keep the two backup folders on your computer for recovery. [Installation guide](docs/install-v5.3.md)
 
 ## Source and verification
 
-The board programs and OpenWrt configuration are in `device/`. Image assembly, backup, restore and their tests are in `scripts/`. The release contains the port's source and compiled ARM helpers. The model-wide kernel, Wi-Fi driver and stock userspace come from TP-Link's factory download on the user's computer. Each boot image must match the hardware-tested SHA-256 before the install folder is published. [Build and verification details](docs/build.md)
+The board programs and OpenWrt configuration are in `device/`. Image assembly, backup, restore and their tests are in `scripts/`. The release contains the port's source and compiled ARM helpers. The original Linux 3.18.20 kernel, Wi-Fi driver and stock userspace come from TP-Link's factory download on the user's computer. Each boot image must match the hardware-tested SHA-256 before the install folder is published. [Build and verification details](docs/build.md)
 
 The port code is GPL-2.0-only. Upstream components retain their own licenses. [License](LICENSE) · [OpenWrt source](https://github.com/openwrt/openwrt/tree/v25.12.6) · [TP-Link GPL source](https://static.tp-link.com/resources/gpl/M7350v5_en_gpl.tar.gz)
