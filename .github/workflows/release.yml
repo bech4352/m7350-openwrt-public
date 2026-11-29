@@ -1,0 +1,41 @@
+name: Attach verified install kit
+on:
+  push:
+    branches: [main]
+    paths: ['.github/release.json']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-asset-upload
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Package the audited files from the release tag
+        env:
+          TZ: UTC
+        run: |
+          tag=$(jq -er '.tag' .github/release.json)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git -c core.autocrlf=false archive -0 --format=zip --prefix=m7350-v5.3-install/ \
+            -o m7350-v5.3-install.zip "refs/tags/$tag" -- \
+            .gitattributes .gitignore LICENSE README.md prepare.py device docs licenses scripts
+          expected=$(jq -er '.sha256' .github/release.json)
+          [[ $expected =~ ^[0-9a-f]{64}$ ]]
+          echo "$expected  m7350-v5.3-install.zip" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Upload to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -er '.tag' .github/release.json)
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release upload "$tag" m7350-v5.3-install.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
