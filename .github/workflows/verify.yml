@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Test download failover and integrity checks
+        run: python scripts/tests/test_downloads.py
       - name: Rebuild and verify the three boot images and persistent root
         run: python prepare.py
       - name: Inspect the unpacked filesystems for provisioned credentials

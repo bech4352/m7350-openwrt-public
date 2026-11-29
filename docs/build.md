@@ -2,6 +2,8 @@
 
 `prepare.py` uses the Python standard library to assemble the boot images on Windows, Linux and macOS. The release includes four stripped ARM helpers and their source. It downloads the generic TP-Link EU 181220 update, the OpenWrt 25.12.6 armsr/armv7 root filesystem, three wireless packages and three storage packages. Each input has a pinned SHA-256. [TP-Link firmware](https://www.tp-link.com/pt/support/download/m7350/v5/) · [TP-Link GPL source](https://static.tp-link.com/resources/gpl/M7350v5_en_gpl.tar.gz) · [OpenWrt release](https://downloads.openwrt.org/releases/25.12.6/)
 
+Preparation fetches the OpenWrt inputs from the Academic Computer Club's mirror at Umeå University and falls back to OpenWrt's download server if the mirror is unavailable. Both sources must match the same pinned hashes. [OpenWrt mirror](https://mirror.accum.se/mirror/openwrt.org/)
+
 The recipe in `scripts/image-inputs.json` lists the port files, their guest permissions and the files to read from upstream packages. The image builder handles Unix paths, symlinks and device entries in memory. It runs on an ordinary account. It reads the hashed build inputs and writes the completed kit into a new directory.
 
 | File | Purpose | SHA-256 |

@@ -5,12 +5,14 @@
 import argparse
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import lzma
 import shutil
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -28,7 +30,9 @@ from ramdisk import build_initramfs
 
 STOCK = "M7350_EU_V5_181220.zip"
 ROOTFS = "openwrt-25.12.6-armsr-armv7-rootfs.tar.gz"
-FEED = "https://downloads.openwrt.org/releases/25.12.6"
+OPENWRT = "https://downloads.openwrt.org"
+MIRROR = "https://mirror.accum.se/mirror/openwrt.org"
+FEED = OPENWRT + "/releases/25.12.6"
 BASE = FEED + "/packages/arm_cortex-a15_neon-vfpv4/base/"
 TOOLS = FEED + "/packages/arm_cortex-a7_neon-vfpv4/packages/"
 WIFI = {
@@ -70,11 +74,22 @@ def get_input(cache, name, offline):
         return path
     if offline:
         raise ValueError(f"Missing verified input {name} in {cache}.")
-    print(f"Downloading {name}", flush=True)
+    sources = [url]
+    if url.startswith(OPENWRT + "/"):
+        sources.insert(0, MIRROR + url[len(OPENWRT):])
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         temp = Path(tmp) / name
-        with urllib.request.urlopen(url, timeout=90) as response, temp.open("wb") as f:
-            shutil.copyfileobj(response, f)
+        for source in sources:
+            host = urllib.parse.urlsplit(source).hostname
+            print(f"Downloading {name} from {host}", flush=True)
+            try:
+                with urllib.request.urlopen(source, timeout=60) as response, temp.open("wb") as f:
+                    shutil.copyfileobj(response, f)
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+                if source == sources[-1]:
+                    raise OSError(f"Could not download {name} from {host}: {exc}") from exc
+                print(f"{host} is unavailable. Trying the next source.", flush=True)
         if digest(temp.read_bytes()) != checksum:
             raise ValueError(f"Upstream checksum mismatch for {name}.")
         temp.replace(path)
