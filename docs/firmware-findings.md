@@ -1,6 +1,6 @@
 # What we found inside the M7350 firmware
 
-These are findings from porting the M7350(EU) v5.3. The program names and code locations refer to **TP-Link EU Build 181220**. They come from the `system/` directory inside the factory update’s inner `_User.zip`. [TP-Link firmware download](https://www.tp-link.com/pt/support/download/m7350/v5/)
+These are findings from porting the M7350(EU) v5.3 with **TP-Link EU Build 181220**. The factory programs are under `system/` inside the update’s inner `_User.zip`, alongside `boot.img`. Earlier community research identified the v5 chip and located TP-Link’s sources. The observations below come from inspecting this build and testing the port. [TP-Link firmware download](https://www.tp-link.com/pt/support/download/m7350/v5/) · [Earlier community v5 notes](https://github.com/m0veax/tplink_m7350/blob/main/README-v5.md)
 
 ## Two stock programs have to agree before LTE carries traffic
 
@@ -37,6 +37,24 @@ One easily missed detail was `/etc/init.d/fw`. When present, the port reads its 
 After the first successful start from writable flash, both `df` and OpenWrt’s board status still called the root filesystem `rootfs`. Our original checker treated that label as evidence of a RAM boot and stopped. The kernel’s mount table showed that `/` came from the directory `/m7350-openwrt` on the writable UBIFS volume `ubi0:cachefs`.
 
 We changed the checker to inspect the root mount in `/proc/self/mountinfo`. On the next boot it found a new kernel boot ID, the saved marker and the same SSH host key. A subsequent normal power-on passed both the persistence check and the LTE internet test. [Persistence checker](../scripts/tests/m7350-persistence-check) · [Root selection at startup](../device/persistent/init)
+
+## The stock boot image has an extra page
+
+Adding up the page-aligned sections in the Android boot header gives **4,521,984 bytes**. TP-Link’s EU 181220 `boot.img` is **4,524,032 bytes**. The extra 2,048-byte page contains 256 nonzero bytes followed by 1,792 zero bytes. Its purpose is unconfirmed.
+
+That page matters for an exact restore. On the tested hotspot the full boot partition matched the **complete** factory file followed by 3,733,504 bytes of erased flash (`0xff`). We verified the match again after restoring stock. Anyone with the official download can check the page layout offline. After running `prepare.py`, run `python3 scripts/tests/check_factory_boot_page.py` from the repository root (on Windows use `py -3`). [Factory-page check](../scripts/tests/check_factory_boot_page.py) · [Stock readback check](../scripts/check-stock-boot.ps1)
+
+## How the full display build fit in the boot partition
+
+Our working gzip image was **8,904,704 bytes**, too large for the 8,257,536-byte boot slot. We repacked its startup filesystem with LZMA and a 1 MiB dictionary. The result was **7,835,648 bytes**, leaving 421,888 bytes free. We compared the kernel, device-tree data and all **10,528,640 bytes** of the decompressed filesystem. Each matched the gzip build byte for byte.
+
+We also exercised TP-Link’s kernel decompressor in an ARM test and checked its output against that same filesystem. The compact image then booted on the physical hotspot and fetched an internet response over LTE. [Released image recipe](../prepare.py) · [Expected image checksums](build.md)
+
+## A stock USB counter remembers brief connections
+
+While diagnosing USB on the hotspot, we saw the controller report a connection even though the gadget still said `DISCONNECTED`. In TP-Link’s kernel, the controller can emit its connect event as soon as USB power arrives. A second signal records whether a computer got far enough to select a USB configuration.
+
+Stock `usr/bin/usb_daemon` references `/sys/class/android_usb/android0/set_config_times`. We traced it through `drivers/usb/gadget/android.c` to `composite.c`. The kernel increments the counter when it handles a host `SET_CONFIGURATION` request that leaves an active configuration. Unplugging the cable preserves the count during the same boot. Comparing it before and after a reconnect can therefore reveal a brief configuration that a later status reading missed. This finding explains what the stock diagnostic measures. The cause of the Windows connection failure remained undetermined. [TP-Link’s v5 kernel source](https://static.tp-link.com/resources/gpl/M7350v5_en_gpl.tar.gz)
 
 <details>
 <summary>Where to find the stock routines in Build 181220</summary>
