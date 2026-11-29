@@ -30,7 +30,7 @@ Use Python 3.9 or newer. Open **install/START-HERE.md** for the USB backup, RAM 
 
 ## Source and verification
 
-The hardware notes explain why fastboot calls this hotspot an MDM9607, how the modem gets online and where the 126.7 MiB of OpenWrt storage comes from. [Inside the M7350](docs/device-internals.md)
+During the port we traced which TP-Link programs open the LTE data channel, what happens behind the charging logo, and how the stock firmware counts Wi-Fi clients and estimates battery charge. [Firmware findings from the port](docs/firmware-findings.md) · [Hardware and flash layout](docs/device-internals.md)
 
 The board programs and OpenWrt configuration are in `device/`. Image assembly, backup, restore and their tests are in `scripts/`. The release contains the port's source and compiled ARM helpers. The original Linux 3.18.20 kernel, Wi-Fi driver and stock userspace come from TP-Link's factory download on the user's computer. Each boot image must match the hardware-tested SHA-256 before the install folder is published. [Build and verification details](docs/build.md)
 

@@ -2,6 +2,8 @@
 
 These findings come from the EU Build 181220 firmware, TP-Link’s kernel source and tests on a physical v5.3 hotspot. [TP-Link firmware downloads](https://www.tp-link.com/pt/support/download/m7350/v5/) · [TP-Link v5 kernel source](https://static.tp-link.com/resources/gpl/M7350v5_en_gpl.tar.gz)
 
+For the original software investigation, including the stock routines we traced and what the hotspot did in testing, see [Firmware findings from the port](firmware-findings.md).
+
 ## Why fastboot says MDM9607
 
 The hotspot identifies its chip as a Qualcomm **MDM9207** at runtime (chip model ID 297). Qualcomm uses the **MDM9607** name for the wider family in its board software, which explains the name in fastboot and on OpenWrt’s status page. Linux has about **60 MiB of RAM** available on this model. The **256 MiB of flash** is separate storage that keeps its contents when you switch the hotspot off. [Startup model check](../device/persistent/init) · [Install guide](install-v5.3.md)
