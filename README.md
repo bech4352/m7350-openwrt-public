@@ -2,6 +2,10 @@
 
 Run OpenWrt 25.12.6 on the **M7350(EU), Ver: 5.3** with **EU firmware Build 181220**. Check both the label under the battery and the firmware version on the TP-Link dashboard. This community port uses the board's original Linux 3.18.20 kernel.
 
+![M7350 front display showing OpenWrt colour bars, then an LTE connection with two signal bars, estimated battery level and two Wi-Fi clients](docs/m7350-display.png)
+
+*The boot colour test (left) and the LTE status screen with example readings (right).*
+
 ## Install
 
 Download the release ZIP and extract it. From the folder containing `prepare.py`, run one command on your computer. It downloads TP-Link's factory update and the pinned OpenWrt packages, checks their SHA-256 hashes, and assembles all three boot images. This step works without a connected hotspot. [Download v0.1.0](https://github.com/bech4352/m7350-openwrt-public/releases/download/v0.1.0/m7350-v5.3-install.zip)
